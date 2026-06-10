@@ -129,25 +129,41 @@ def simulate_mmc_queue(
         server_free_at[earliest_idx] = service_end
         raw.append((arrival, service_start, service_end))
 
-    # Second pass: compute true queue depth at each arrival using PASTA.
-    # By PASTA (Poisson Arrivals See Time Averages), the mean number seen
-    # by arriving requests equals the time-average number in system (L).
-    # A request j is "in system" at time t when arr_j <= t < end_j.
+    # Second pass: O(n log n) PASTA queue-depth via sweep line.
+    # By PASTA, the mean number seen by Poisson arrivals = time-average L.
+    # Request j is "in system" at arrival time t_i iff arr_j <= t_i < end_j.
+    #
+    # Sweep: merge arrival events (+1) and departure events (-1) sorted by
+    # time, processing departures before arrivals at ties (because end_j == t_i
+    # means j has left before i observes the system).
+    n = len(raw)
+    # event: (time, sort_key, delta, request_idx)
+    #   sort_key 0 = departure (processed first at ties)
+    #   sort_key 1 = arrival
+    events: list[tuple[float, int, int, int]] = []
+    for i, (arr, _, end) in enumerate(raw):
+        events.append((arr, 1, +1, i))   # arrival: count this request
+        events.append((end, 0, -1, i))   # departure
+
+    events.sort()
+
+    count = 0
+    queue_depths = [0] * n
+    for _time, sort_key, delta, idx in events:
+        if sort_key == 1:           # arrival: record before incrementing
+            queue_depths[idx] = count
+        count += delta
+
     records: List[RequestRecord] = []
     for i, (arrival, service_start, service_end) in enumerate(raw):
         wait = service_start - arrival
         svc  = service_end - service_start
-        # Count requests in system at arrival (excluding self)
-        in_system = sum(
-            1 for arr_j, _, end_j in raw[:i]
-            if arr_j <= arrival < end_j
-        )
         records.append(RequestRecord(
             arrival_time=arrival,
             wait_s=wait,
             service_s=svc,
             sojourn_s=wait + svc,
-            queue_depth=in_system,
+            queue_depth=queue_depths[i],
         ))
 
     span = records[-1].arrival_time - records[0].arrival_time if len(records) > 1 else 1.0
